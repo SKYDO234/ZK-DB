@@ -1,21 +1,28 @@
 #!/usr/bin/env bash
 # ═══════════════════════════════════════════════════════════════════════════
-#  ZK-DB PANEL — one-shot installer for Ubuntu / GitHub Codespaces
+#  ZK-DB PANEL — one-shot installer for GitHub Codespaces / Ubuntu / Debian
+#
+#  Strategy: Docker first. Database engines run as isolated Docker services
+#  (mysql:8.0, postgres:16-alpine, mongo:8.0) with persistent named volumes
+#  defined in ./docker-compose.yml. If Docker is unavailable on this host,
+#  the installer falls back to installing & provisioning the same engines
+#  directly via apt (legacy path) so the panel still works.
 #
 #  What it does:
 #    1. Installs system dependencies (curl, git, build tools, sqlite)
 #    2. Installs Node.js 22 if missing/outdated
-#    3. Installs & initializes MariaDB (mysql) and PostgreSQL, assigns a
-#       generated admin credential, and starts the services
-#    4. Installs MongoDB if a supported repo exists for this distro
-#       (optional — the panel works without it; MongoDB can also be
-#       pointed at an external server later in Settings → Instances)
-#    5. Writes a production .env with random secrets
-#    6. Installs npm dependencies, seeds the panel (default admin:
-#       admin@gmail.com / admin123), starts it and prints the access URL
+#    3. Installs & starts Docker (if needed), validates docker-compose.yml
+#    4. Writes .env with random secrets (credentials for the engines)
+#    5a. Docker path — brings up mysql/postgres/mongo containers, waits for
+#        their health checks; OR
+#    5b. apt path — installs MariaDB/PostgreSQL/MongoDB directly and
+#        provisions superusers
+#    6. npm ci, schema migrations + seed (admin: admin@gmail.com / admin123)
+#    7. Starts the panel, waits for /api/health, prints access URLs
 #
-#  Usage:   ./install.sh            (interactive-ish, idempotent)
+#  Usage:   ./install.sh            (idempotent; safe to re-run)
 #           PORT=9090 ./install.sh  (custom port)
+#           FORCE_APT=1 ./install.sh (skip Docker, always provision via apt)
 # ═══════════════════════════════════════════════════════════════════════════
 set -Eeuo pipefail
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -82,13 +89,76 @@ wait_for_port() { # host port timeout
   return 1
 }
 
+# ════════════════════════ Docker helpers ════════════════════════
+CODESPACES=0
+if [ -n "${CODESPACES_NAME:-}" ] || [ "${CODESPACES:-}" = "true" ]; then CODESPACES=1; fi
+
+DOCKER=""
+COMPOSE=""
+detect_docker() {
+  local dc
+  for dc in "docker" "sudo docker"; do
+    if $dc info >/dev/null 2>&1; then DOCKER="$dc"; break; fi
+  done
+  if [ -n "$DOCKER" ]; then
+    if $DOCKER compose version >/dev/null 2>&1; then COMPOSE="$DOCKER compose";
+    elif command -v docker-compose >/dev/null 2>&1 && docker-compose version >/dev/null 2>&1; then COMPOSE="docker-compose";
+    elif [ "$DOCKER" = "sudo docker" ] && sudo docker-compose version >/dev/null 2>&1; then COMPOSE="sudo docker-compose";
+    fi
+    [ -n "$COMPOSE" ] && return 0
+  fi
+  return 1
+}
+
+install_docker() {
+  log "Installing Docker engine + Compose plugin…"
+  apt_install docker.io docker-compose-v2 || apt_install docker.io docker-compose || true
+  # Bring the daemon up (Codespaces runs systemd; classic VMs use service)
+  if command -v systemctl >/dev/null 2>&1; then
+    $SUDO systemctl enable --now docker >/dev/null 2>&1 || true
+  fi
+  $SUDO service docker start >/dev/null 2>&1 || true
+  # Give the daemon a moment, then fall back to starting dockerd directly
+  local i
+  for i in $(seq 1 15); do
+    if $SUDO docker info >/dev/null 2>&1; then return 0; fi
+    sleep 1
+  done
+  if command -v dockerd >/dev/null 2>&1; then
+    ( $SUDO nohup dockerd >/var/log/dockerd.log 2>&1 & ) || true
+    for i in $(seq 1 20); do
+      if $SUDO docker info >/dev/null 2>&1; then return 0; fi
+      sleep 1
+    done
+  fi
+  return 1
+}
+
+compose_up() {
+  # Validate config, then start engines and wait for healthy containers
+  $COMPOSE config -q || die "docker-compose.yml failed validation"
+  $COMPOSE up -d mysql postgres mongo
+  log "Waiting for engines to become healthy (up to 150s)…"
+  local svc i status
+  for svc in zkdb-mysql zkdb-postgres zkdb-mongo; do
+    for i in $(seq 1 150); do
+      status=$($DOCKER inspect --format '{{.State.Health.Status}}' "$svc" 2>/dev/null || echo missing)
+      case "$status" in
+        healthy) ok "$svc healthy"; break ;;
+        missing) warn "container $svc not found yet ($i/150)"; sleep 1 ;;
+        *) if [ "$i" -eq 150 ]; then warn "$svc did not become healthy in 150s (state: $status) — check: $DOCKER logs $svc"; fi; sleep 1 ;;
+      esac
+    done
+  done
+}
+
 # ════════════════════════ 1. System packages ════════════════════════
-log "Step 1/7 — System dependencies"
+log "Step 1 — System dependencies"
 apt_install ca-certificates curl gnupg git sqlite3 build-essential python3 make g++ openssl procps lsof || warn "Some base packages could not be installed (offline or restricted apt?) — continuing."
 ok "Base packages installed"
 
 # ════════════════════════ 2. Node.js ════════════════════════
-log "Step 2/7 — Node.js"
+log "Step 2 — Node.js"
 NEED_NODE=1
 if command -v node >/dev/null 2>&1; then
   CURRENT_MAJOR=$(node -e 'console.log(process.versions.node.split(".")[0])' 2>/dev/null || echo 0)
@@ -101,15 +171,45 @@ if [ "$NEED_NODE" -eq 1 ]; then
   ok "Node.js $(node --version) installed"
 fi
 
-# ════════════════════════ 3. Secrets & .env ════════════════════════
-log "Step 3/7 — Configuration (.env)"
+# ════════════════════════ 3. Engines config & secrets ════════════════════════
 gen() { openssl rand -hex 32 2>/dev/null || head -c 64 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+
+log "Step 3 — Configuration (.env)"
+
+# Decide the engine strategy BEFORE generating .env so credentials match.
+# FORCE_APT=1 skips Docker entirely.
+USE_DOCKER=0
+if [ "${FORCE_APT:-0}" = "1" ]; then
+  warn "FORCE_APT=1 — skipping Docker, engines will be provisioned via apt."
+elif detect_docker; then
+  USE_DOCKER=1
+else
+  log "Docker not usable yet — attempting Docker installation…"
+  if install_docker && detect_docker; then
+    USE_DOCKER=1
+  else
+    warn "Docker unavailable — falling back to native apt provisioning."
+  fi
+fi
+if [ "$USE_DOCKER" = "1" ]; then
+  ok "Using Docker: ${DOCKER} + ${COMPOSE}"
+fi
 
 if [ -f .env ]; then
   warn ".env already exists — preserving it (delete it to regenerate)."
   set -a; . ./.env; set +a
+  if [ "$USE_DOCKER" = "1" ] && [ "${MYSQL_ADMIN_USER:-}" != "root" ]; then
+    warn "Preserved .env uses MYSQL_ADMIN_USER='${MYSQL_ADMIN_USER:-}' but the Docker MySQL container bootstraps only 'root'."
+    warn "If the panel cannot connect to MySQL after this run, delete .env and data/ and re-run ./install.sh (fresh init),"
+    warn "or run with FORCE_APT=1 to provision engines natively instead of via Docker."
+  fi
 else
-  MYSQL_PW=$(gen); PG_PW=$(gen)
+  MYSQL_PW=$(gen); PG_PW=$(gen); MONGO_PW=$(gen)
+  if [ "$USE_DOCKER" = "1" ]; then
+    MYSQL_USER=root   # official mysql image: root bootstrap is required to provision per-DB users
+  else
+    MYSQL_USER=zkpanel
+  fi
   cat > .env <<EOF
 # Generated by install.sh on $(date -u +%Y-%m-%dT%H:%M:%SZ)
 PORT=${PORT}
@@ -126,7 +226,7 @@ BACKUP_DIR=./data/backups
 
 MYSQL_HOST=127.0.0.1
 MYSQL_PORT=3306
-MYSQL_ADMIN_USER=zkpanel
+MYSQL_ADMIN_USER=${MYSQL_USER}
 MYSQL_ADMIN_PASSWORD=${MYSQL_PW}
 PG_HOST=127.0.0.1
 PG_PORT=5432
@@ -134,8 +234,8 @@ PG_ADMIN_USER=zkpanel
 PG_ADMIN_PASSWORD=${PG_PW}
 MONGO_HOST=127.0.0.1
 MONGO_PORT=27017
-MONGO_ADMIN_USER=
-MONGO_ADMIN_PASSWORD=
+MONGO_ADMIN_USER=zkpanel
+MONGO_ADMIN_PASSWORD=${MONGO_PW}
 MONGO_AUTH_SOURCE=admin
 
 BACKUP_RETENTION_DEFAULT=7
@@ -151,9 +251,16 @@ EOF
 fi
 mkdir -p data/backups data/imports data/uploads data/logs
 
-# ════════════════════════ 4. MariaDB ════════════════════════
-log "Step 4/7 — MariaDB (MySQL)"
+# ════════════════════════ 4. Engines ════════════════════════
+if [ "$USE_DOCKER" = "1" ]; then
+  log "Step 4 — Database engines via Docker Compose (mysql:8.0, postgres:16-alpine, mongo:8.0)"
+  compose_up
+  ENGINES_VIA="docker"
+else
+  log "Step 4 — Database engines via native packages (Docker unavailable)"
+
 if ! command -v mariadb >/dev/null 2>&1 && ! command -v mysql >/dev/null 2>&1; then
+  log "Provisioning MariaDB (MySQL-compatible)…"
   apt_install mariadb-server mariadb-client || warn "MariaDB install failed — MySQL features will be unavailable."
 fi
 if command -v mysql >/dev/null 2>&1 || command -v mariadb >/dev/null 2>&1; then
@@ -175,8 +282,8 @@ else
   warn "MySQL client not found — skipping MariaDB provisioning."
 fi
 
-# ════════════════════════ 5. PostgreSQL ════════════════════════
-log "Step 5/7 — PostgreSQL"
+# ════════════════════════ 4b. PostgreSQL (apt fallback) ════════════════════════
+log "Provisioning PostgreSQL…"
 if ! command -v psql >/dev/null 2>&1; then
   apt_install postgresql postgresql-contrib || warn "PostgreSQL install failed — PostgreSQL features will be unavailable."
 fi
@@ -206,8 +313,8 @@ else
   warn "psql not found — skipping PostgreSQL provisioning."
 fi
 
-# ════════════════════════ 6. MongoDB (optional) ════════════════════════
-log "Step 6/7 — MongoDB"
+# ════════════════════════ 4c. MongoDB (apt fallback, optional) ════════════════════════
+log "MongoDB…"
 MONGO_OK=0
 if command -v mongod >/dev/null 2>&1; then
   ok "MongoDB already installed ($(mongod --version 2>/dev/null | head -1 || echo present))"
@@ -258,8 +365,11 @@ else
   fi
 fi
 
-# ════════════════════════ 7. Panel install & seed ════════════════════════
-log "Step 7/7 — Panel dependencies, seed & start"
+  ENGINES_VIA="apt"
+fi
+
+# ════════════════════════ 5. Panel install & seed ════════════════════════
+log "Step 5 — Panel dependencies, seed & start"
 if [ -f package-lock.json ]; then
   npm ci --no-audit --no-fund || npm install --no-audit --no-fund
 else
@@ -278,15 +388,26 @@ echo -e "${BOLD}  ZK-DB PANEL is ready${NC}"
 echo -e "  Local URL    : ${GREEN}http://localhost:${PORT}${NC}"
 echo -e "  Health check : http://localhost:${PORT}/api/health"
 echo -e "  Login        : ${BOLD}admin@gmail.com${NC} / ${BOLD}admin123${NC}   ${YELLOW}(change immediately)${NC}"
+ENGINE_LINE="docker compose (isolated containers)"
+if [ "${ENGINES_VIA:-apt}" != "docker" ]; then ENGINE_LINE="native apt packages"; fi
+echo -e "  Engines      : ${ENGINE_LINE}"
 if [ -n "${CODESPACES_NAME:-}" ]; then
-  echo -e "  Codespaces   : forwarded on port ${PORT} — open the ${BOLD}PORTS${NC} tab in VS Code"
-  echo -e "                 or  https://${CODESPACES_NAME}-${PORT}.app.github.dev"
+  echo -e "  Codespaces   : panel   →  https://${CODESPACES_NAME}-${PORT}.app.github.dev"
+  echo -e "                 mysql   →  ${CODESPACES_NAME}-3306.app.github.dev:443 (TLS, port 3306)"
+  echo -e "                 postgres→  ${CODESPACES_NAME}-5432.app.github.dev:443 (TLS, port 5432)"
+  echo -e "                 mongodb →  ${CODESPACES_NAME}-27017.app.github.dev:443 (TLS, port 27017)"
+  echo -e "                 (set each port's visibility to ${BOLD}Public${NC} in the PORTS tab to connect from outside)"
+else
+  echo -e "  Engines      : mysql 127.0.0.1:3306 · postgres 127.0.0.1:5432 · mongo 127.0.0.1:27017"
 fi
 echo -e "${BOLD}════════════════════════════════════════════════════════════${NC}"
 echo ""
 echo "Useful commands:"
-echo "  ./scripts/start.sh   — start the panel"
-echo "  ./scripts/stop.sh    — stop the panel"
-echo "  npm run health     — verify /api/health"
-echo "  npm run create-admin — reset/create an administrator"
+echo "  ./scripts/start.sh     — start the panel"
+echo "  ./scripts/stop.sh      — stop the panel"
+echo "  npm run health         — verify /api/health"
+echo "  npm run create-admin   — reset/create an administrator"
+echo "  ./scripts/backup-all.sh — back up every database via the API"
+echo "  docker compose ps      — engine containers (or: docker-compose ps)"
+echo "  docker compose logs -f — follow engine logs"
 echo "Logs: data/logs/panel.log"

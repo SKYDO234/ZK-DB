@@ -315,9 +315,15 @@ router.get('/:id/connection', requireManager, wrap(async (req, res) => {
   else if (row.engine === 'postgresql') connectionString = `postgresql://${userEnc}:${passEnc}@${row.host}:${row.port}/${row.db_name}`;
   else connectionString = `mongodb://${row.username ? `${userEnc}:${passEnc}@` : ''}${row.host}:${row.port}/${row.db_name}${row.username ? '?authSource=admin' : ''}`;
   audit(req, 'databases.reveal', 'database', `Revealed credentials for "${row.db_name}"`);
+  const external = config.externalUrl(row.port);
   res.json({
     engine: row.engine, host: row.host, port: row.port, database: row.db_name,
     username: row.username, password, ssl: !!row.ssl, connection_string: connectionString,
+    external,
+    external_connection_string: external && row.engine === 'mysql' ? `mysql://${userEnc}:${passEnc}@${external.host}:443/${row.db_name}?ssl={"rejectUnauthorized":false}`
+      : external && row.engine === 'postgresql' ? `postgresql://${userEnc}:${passEnc}@${external.host}:443/${row.db_name}?sslmode=require`
+      : external && row.engine === 'mongodb' ? `mongodb://${row.username ? `${userEnc}:${passEnc}@` : ''}${external.host}:443/${row.db_name}?tls=true${row.username ? '&authSource=admin' : ''}`
+      : null,
   });
 }));
 

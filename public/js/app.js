@@ -38,6 +38,10 @@ function fmtDateTime(iso) {
   if (!iso) return '—';
   try { return new Date(iso.includes('T') ? iso : iso.replace(' ', 'T') + 'Z').toLocaleString(); } catch { return esc(iso); }
 }
+function statCard(label, value, foot) {
+  return `<div class="card kpi"><div class="kpi-label">${esc(label)}</div><div class="kpi-value" style="font-size:22px">${esc(value)}</div><div class="kpi-foot">${foot || ''}</div></div>`;
+}
+
 function timeAgo(iso) {
   if (!iso) return '—';
   const then = new Date(iso.includes('T') ? iso : iso.replace(' ', 'T') + 'Z').getTime();
@@ -191,6 +195,7 @@ const NAV = [
   { route: '#/mongodb', label: 'MongoDB', icon: 'server', dot: 'mongodb' },
   { route: '#/console', label: 'Query Console', icon: 'terminal' },
   { route: '#/backups', label: 'Backups', icon: 'backup' },
+  { route: '#/restore', label: 'Restore', icon: 'restore', minRole: 'admin' },
   { section: 'Management' },
   { route: '#/users', label: 'Users & Roles', icon: 'users', minRole: 'manager' },
   { route: '#/apikeys', label: 'API Keys', icon: 'key' },
@@ -199,6 +204,7 @@ const NAV = [
   { route: '#/monitoring', label: 'Monitoring', icon: 'monitor' },
   { route: '#/system', label: 'System Info', icon: 'info' },
   { route: '#/settings', label: 'Settings', icon: 'settings', minRole: 'admin' },
+  { route: '#/admin', label: 'Admin Panel', icon: 'shield', minRole: 'admin' },
 ];
 
 function canAccess(item) {
@@ -258,6 +264,7 @@ const ROUTES = [
   { match: /^#\/mongodb$/, title: 'MongoDB', subtitle: 'MongoDB document database management', render: () => pageEngine('mongodb') },
   { match: /^#\/console$/, title: 'Query Console', subtitle: 'Run SQL and MongoDB commands safely', render: () => pageConsole() },
   { match: /^#\/backups$/, title: 'Backups', subtitle: 'Automated & manual backups and restore', render: () => pageBackups() },
+  { match: /^#\/restore$/, title: 'Restore', subtitle: 'Restore backups and uploaded dumps', render: () => pageRestore(), minRole: 'admin' },
   { match: /^#\/users$/, title: 'Users & Roles', subtitle: 'Panel access control and RBAC', render: () => pageUsers(), minRole: 'manager' },
   { match: /^#\/apikeys$/, title: 'API Keys', subtitle: 'Programmatic access tokens', render: () => pageApiKeys() },
   { match: /^#\/logs$/, title: 'Activity Logs', subtitle: 'Complete audit trail of every action', render: () => pageLogs(), minRole: 'manager' },
@@ -265,6 +272,7 @@ const ROUTES = [
   { match: /^#\/system$/, title: 'System Info', subtitle: 'Platform, runtime and inventory details', render: () => pageSystemInfo() },
   { match: /^#\/settings$/, title: 'Settings', subtitle: 'Panel configuration and engine instances', render: () => pageSettings(), minRole: 'admin' },
   { match: /^#\/profile$/, title: 'My Profile', subtitle: 'Your account and security', render: () => pageProfile() },
+  { match: /^#\/admin$/, title: 'Admin Panel', subtitle: 'System control, security toggles and engine health', render: () => pageAdmin(), minRole: 'admin' },
 ];
 
 function route() {
@@ -316,13 +324,31 @@ async function logout() {
   showLogin();
 }
 
-function showLogin() {
-  $('#login-screen').hidden = false;
+async function fetchPublicSettings(force) {
+  if (S.pub && !force) return S.pub;
+  try { S.pub = await api('/api/settings/public'); } catch { S.pub = S.pub || {}; }
+  return S.pub;
+}
+
+function showAuthScreen(which) {
+  $('#login-screen').hidden = which !== 'login';
+  $('#register-screen').hidden = which !== 'register';
   $('#app').style.visibility = 'hidden';
 }
+function showLogin() { showAuthScreen('login'); }
 function hideLogin() {
   $('#login-screen').hidden = true;
+  $('#register-screen').hidden = true;
   $('#app').style.visibility = 'visible';
+}
+async function showRegister() {
+  showAuthScreen('register');
+  const pub = await fetchPublicSettings(true);
+  const enabled = String(pub.registration_enabled) === 'true' || pub.registration_enabled === true;
+  $('#register-fields').disabled = !enabled;
+  $('#register-submit').disabled = !enabled;
+  $('#register-disabled').hidden = enabled;
+  if (enabled) $('#register-name').focus();
 }
 
 async function bootstrap() {
@@ -330,7 +356,7 @@ async function bootstrap() {
   try {
     const me = await api('/api/auth/me');
     S.user = me.user;
-    try { const pub = await api('/api/settings/public'); if (pub && pub.theme_accent) applyAccent(pub.theme_accent); } catch {}
+    try { const pub = await fetchPublicSettings(); if (pub && pub.theme_accent) applyAccent(pub.theme_accent); } catch {}
     hideLogin();
     setUserChip();
     // Load dashboard cache for sidebar
@@ -377,6 +403,42 @@ window.addEventListener('hashchange', () => { $('#sidebar').classList.remove('op
 $('#toggle-password').addEventListener('click', () => {
   const input = $('#login-password');
   input.type = input.type === 'password' ? 'text' : 'password';
+});
+
+$('#goto-register').addEventListener('click', () => showRegister());
+$('#goto-login').addEventListener('click', () => showLogin());
+$('#register-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const name = $('#register-name').value.trim();
+  const email = $('#register-email').value.trim();
+  const password = $('#register-password').value;
+  const confirm = $('#register-confirm').value;
+  const errBox = $('#register-error');
+  const btn = $('#register-submit');
+  errBox.hidden = true;
+  if (password !== confirm) { errBox.textContent = 'Passwords do not match'; errBox.hidden = false; return; }
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span> Creating account…';
+  try {
+    const res = await api('/api/auth/register', { method: 'POST', body: { name, email, password } });
+    S.token = res.token;
+    localStorage.setItem('zkdb_token', res.token);
+    S.user = res.user;
+    hideLogin();
+    setUserChip();
+    try { S.dash = await api('/api/dashboard'); } catch { S.dash = null; }
+    renderSidebar();
+    location.hash = '#/dashboard';
+    route();
+    startHealthPoll();
+    toast('success', 'Account created', `Welcome, ${res.user.name}! You are on the viewer role.`);
+  } catch (err) {
+    errBox.textContent = err.message || 'Registration failed';
+    errBox.hidden = false;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Create account';
+  }
 });
 
 $('#login-form').addEventListener('submit', async (e) => {
@@ -1046,7 +1108,24 @@ async function pageDatabaseDetails(id) {
         <p class="muted" style="font-size:12px;line-height:1.6;margin-bottom:12px">Credentials are stored encrypted with AES-256-GCM and never leave the panel except over this authenticated session. Revealing them is recorded in the audit log.</p>
         <button class="btn btn-primary" id="btn-reveal">${icon('eye', 15)} Reveal credentials & connection string</button>
         <div id="revealed" class="mt"></div>
-      </div>`;
+      </div>
+      ${(() => {
+        const cs = (S.pub && S.pub.codespaces_name) || '';
+        const extHost = cs ? `${cs}-${row.port}.app.github.dev` : null;
+        if (!extHost) return `
+        <div class="card mt">
+          <div class="card-head"><span class="card-title">Connect from outside this machine</span></div>
+          <p class="muted" style="font-size:12.5px;line-height:1.7">Point external apps (or other machines on the network) at <code>${esc(row.host)}:${row.port}</code> with the credentials above, provided they can reach this host. In GitHub Codespaces, set the port <b>${row.port}</b> visibility to <b>Public</b> in the PORTS tab, then connect to <code>&lt;codespaces-name&gt;-${row.port}.app.github.dev</code> on port <b>443</b> with TLS.</p>
+        </div>`;
+        return `
+        <div class="card mt">
+          <div class="card-head"><span class="card-title">Connect from outside the Codespace</span></div>
+          <p class="muted" style="font-size:12.5px;line-height:1.7;margin-bottom:10px">Codespaces forwards ports to <code>app.github.dev</code>. Set port <b>${row.port}</b> visibility to <b>Public</b> in the PORTS tab of VS Code, then connect with TLS on port 443:</p>
+          <div class="conn-string"><span style="flex:1">${esc(extHost)}:443 (TLS)</span><button class="icon-btn" data-copy="${esc(extHost)}">${icon('copy', 14)}</button></div>
+          <div class="hint" style="margin-top:10px;font-size:11px;color:var(--faint)">Inside this Codespace, apps use <code>127.0.0.1:${row.port}</code> — no TLS needed. From your laptop or external services, use the forwarded host with TLS (the reveal button below shows engine-specific external connection strings).</div>
+        </div>`;
+      })()}`;
+    $$('#detail-panel [data-copy]').forEach((b) => b.addEventListener('click', () => copyText(b.dataset.copy)));
     $('#btn-reveal').addEventListener('click', async () => {
       const btn = $('#btn-reveal');
       btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Decrypting…';
@@ -1054,7 +1133,8 @@ async function pageDatabaseDetails(id) {
         const c = await api(`/api/databases/${id}/connection`);
         $('#revealed').innerHTML = `
           <div class="field"><label>Password</label><div class="conn-string"><span style="flex:1">${esc(c.password)}</span><button class="icon-btn" data-copy="${esc(c.password)}">${icon('copy', 14)}</button></div></div>
-          <div class="field"><label>Connection string</label><div class="conn-string"><span style="flex:1">${esc(c.connection_string)}</span><button class="icon-btn" data-copy="${esc(c.connection_string)}">${icon('copy', 14)}</button></div></div>`;
+          <div class="field"><label>Connection string</label><div class="conn-string"><span style="flex:1">${esc(c.connection_string)}</span><button class="icon-btn" data-copy="${esc(c.connection_string)}">${icon('copy', 14)}</button></div></div>
+          ${c.external_connection_string ? `<div class="field"><label>External connection string (via Codespaces port forward, TLS)</label><div class="conn-string"><span style="flex:1">${esc(c.external_connection_string)}</span><button class="icon-btn" data-copy="${esc(c.external_connection_string)}">${icon('copy', 14)}</button></div></div>` : ''}`;
         $$('#revealed [data-copy]').forEach((b) => b.addEventListener('click', () => copyText(b.dataset.copy)));
         btn.innerHTML = `${icon('check', 15)} Revealed`;
         toast('info', 'Audit logged', 'Credential reveal recorded in activity logs');
@@ -2209,4 +2289,218 @@ async function pageProfile() {
     } catch (err) { toast('error', 'Failed', err.message); }
   });
   $('#profile-logout').addEventListener('click', logout);
+}
+
+// ───────────────────────── Restore (admin) ─────────────────────────
+async function pageRestore() {
+  $('#view').innerHTML = `<div class="loading-block"><div class="spinner"></div>Loading restore center…</div>`;
+  const [completedRes, failedRes, dbsRes, logsRes] = await Promise.all([
+    api('/api/backups?status=completed'),
+    api('/api/backups?status=failed'),
+    api('/api/databases'),
+    api('/api/logs?search=restore&limit=10').catch(() => ({ logs: [] })),
+  ]);
+  const backups = completedRes.backups;
+  const failed = failedRes.backups;
+  const databases = dbsRes.databases;
+  const restoreLogs = logsRes.logs || [];
+
+  const backupOptions = backups.map((b) => `<option value="${b.id}" data-db="${esc(b.db_name)}">#${b.id} · ${esc(b.db_name)} · ${esc(b.filename)} · ${fmtBytes(b.size_bytes)} · ${esc((b.created_at || '').slice(0, 16))}${b.encrypted ? ' · enc' : ''}</option>`).join('');
+  const dbOptions = databases.map((d) => `<option value="${d.id}" data-name="${esc(d.db_name)}">${esc(d.display_name)} — ${esc(ENGINE_LABEL[d.engine])} (${esc(d.db_name)})</option>`).join('');
+
+  $('#view').innerHTML = `
+  <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(340px,1fr));align-items:start">
+    <div class="card">
+      <div class="card-head"><span class="card-title">Restore a stored backup</span><a class="btn btn-sm btn-ghost" href="#/backups">Manage backups →</a></div>
+      <p class="muted" style="font-size:12px;line-height:1.6;margin-bottom:12px">Overwrites the current contents of the target database with the backup. The target is taken from the backup record — this cannot be undone.</p>
+      <div class="field"><label for="rs-backup">Backup (${backups.length} completed)</label><select id="rs-backup" ${backups.length ? '' : 'disabled'}>${backups.length ? backupOptions : '<option value="">No completed backups yet</option>'}</select></div>
+      <div class="field"><label for="rs-backup-confirm">Type the database name to confirm</label><input id="rs-backup-confirm" class="mono" autocomplete="off" placeholder="database name" /></div>
+      <button class="btn btn-danger" id="rs-backup-go" ${backups.length ? '' : 'disabled'}>${icon('restore', 15)} Restore this backup</button>
+      ${failed.length ? `<div class="hint" style="margin-top:10px;font-size:11px;color:var(--faint)">${failed.length} failed backup(s) exist — they cannot be restored. See <a href="#/backups">Backups</a>.</div>` : ''}
+    </div>
+
+    <div class="card">
+      <div class="card-head"><span class="card-title">Restore from an uploaded dump</span></div>
+      <p class="muted" style="font-size:12px;line-height:1.6;margin-bottom:12px">Upload a <code>.sql</code> dump (MySQL/PostgreSQL) or <code>.json</code> EJSON dump (MongoDB) produced by this panel or your own tooling. The file is applied to the selected database and stored as a managed backup.</p>
+      <div class="field"><label for="rs-db">Target database</label><select id="rs-db" ${databases.length ? '' : 'disabled'}>${databases.length ? dbOptions : '<option value="">No databases yet</option>'}</select></div>
+      <div class="field"><label for="rs-file">Dump file</label><input type="file" id="rs-file" accept=".sql,.json,.dump,.backup" /></div>
+      <div class="field"><label for="rs-upload-confirm">Type the database name to confirm</label><input id="rs-upload-confirm" class="mono" autocomplete="off" placeholder="database name" /></div>
+      <button class="btn btn-danger" id="rs-upload-go" ${databases.length ? '' : 'disabled'}>${icon('upload', 15)} Upload & restore</button>
+    </div>
+  </div>
+
+  <div class="card mt">
+    <div class="card-head"><span class="card-title">Recent restore activity</span><a class="btn btn-sm btn-ghost" href="#/logs">Full audit log →</a></div>
+    <div class="table-wrap"><table class="table"><thead><tr><th>When</th><th>User</th><th>Action</th><th>Details</th><th>Status</th></tr></thead><tbody>
+      ${restoreLogs.map((l) => `<tr><td class="muted">${timeAgo(l.created_at)}</td><td class="mono">${esc(l.user_email || 'system')}</td><td class="mono">${esc(l.action)}</td><td>${esc(l.details || '')}</td><td>${l.status === 'success' ? '<span class="badge badge-green">success</span>' : '<span class="badge badge-red">failed</span>'}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">No restore activity yet.</td></tr>'}
+    </tbody></table></div>
+  </div>
+
+  <div class="card mt">
+    <div class="card-head"><span class="card-title">How restore works</span></div>
+    <ul class="muted" style="font-size:12.5px;line-height:1.9;padding-left:18px;margin:0">
+      <li>Restore operations are <b>admin-only</b> and always recorded in the audit log with actor, IP and outcome.</li>
+      <li>Stored backups keep their original engine: MySQL/PostgreSQL restores replay the SQL dump; MongoDB restores replay the EJSON documents.</li>
+      <li>If <b>backup encryption</b> is enabled in Settings, files are stored as <code>*.enc</code> and decrypted transparently during download/restore.</li>
+      <li>Restores are destructive — take a fresh backup first if you are unsure (Backups → New backup).</li>
+      <li>Large restores run server-side; the page returns when the dump has been fully applied or the error is shown.</li>
+    </ul>
+  </div>`;
+
+  $('#rs-backup-go').addEventListener('click', async () => {
+    const sel = $('#rs-backup');
+    if (!sel.value) return;
+    const opt = sel.selectedOptions[0];
+    const dbName = opt ? opt.dataset.db : '';
+    const typed = $('#rs-backup-confirm').value.trim();
+    if (typed !== dbName) { toast('error', 'Mismatch', 'Type the database name exactly.'); return; }
+    const btn = $('#rs-backup-go'); btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Restoring…';
+    try {
+      await api(`/api/backups/${sel.value}/restore`, { method: 'POST', body: { confirm: typed } });
+      toast('success', 'Restore complete', dbName);
+      pageRestore();
+    } catch (e) {
+      toast('error', 'Restore failed', e.message);
+      btn.disabled = false; btn.innerHTML = `${icon('restore', 15)} Restore this backup`;
+    }
+  });
+
+  $('#rs-upload-go').addEventListener('click', async () => {
+    const sel = $('#rs-db');
+    const opt = sel.selectedOptions[0];
+    const dbName = opt ? opt.dataset.name : '';
+    const file = $('#rs-file').files[0];
+    if (!file) { toast('error', 'No file', 'Choose a dump file first.'); return; }
+    if ($('#rs-upload-confirm').value.trim() !== dbName) { toast('error', 'Mismatch', 'Type the database name exactly.'); return; }
+    const btn = $('#rs-upload-go'); btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Restoring…';
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('database_id', sel.value);
+    fd.append('confirm', dbName);
+    try {
+      await api('/api/backups/restore-upload', { method: 'POST', body: fd });
+      toast('success', 'Restore complete', dbName);
+      pageRestore();
+    } catch (e) {
+      toast('error', 'Restore failed', e.message);
+      btn.disabled = false; btn.innerHTML = `${icon('upload', 15)} Upload & restore`;
+    }
+  });
+}
+
+// ───────────────────────── Admin Panel ─────────────────────────
+async function pageAdmin() {
+  $('#view').innerHTML = `<div class="loading-block"><div class="spinner"></div>Loading admin console…</div>`;
+  const [dash, mon, settings, failedRes] = await Promise.all([
+    api('/api/dashboard'),
+    api('/api/monitoring/system'),
+    api('/api/settings'),
+    api('/api/backups?status=failed').catch(() => ({ backups: [] })),
+  ]);
+  const s = settings.settings || {};
+  const t = dash.totals;
+  const failed = (failedRes.backups || []).slice(0, 5);
+
+  const toggle = (id, checked, label, hint) => `
+    <label class="admin-toggle" for="${id}">
+      <span class="switch"><input type="checkbox" id="${id}" ${checked ? 'checked' : ''} /><span class="slider"></span></span>
+      <span class="admin-toggle-meta"><b>${esc(label)}</b><small>${esc(hint)}</small></span>
+    </label>`;
+
+  $('#view').innerHTML = `
+  <div class="grid kpi-grid">
+    ${statCard('Active users', String(t.users), 'panel accounts')}
+    ${statCard('Databases managed', String(t.databases), `${t.online} online`)}
+    ${statCard('Backups completed', String(t.backups_completed), `${fmtBytes(t.backup_bytes || 0)} stored`)}
+    ${statCard('Failed backups', String(t.backups_failed), t.backups_failed > 0 ? 'needs attention' : 'all clear')}
+  </div>
+
+  <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr));align-items:start">
+    <div class="card">
+      <div class="card-head"><span class="card-title">System resources</span><a class="btn btn-sm btn-ghost" href="#/monitoring">Live charts →</a></div>
+      <div class="admin-meter-row"><span>CPU</span><div class="meter"><div class="meter-fill" style="width:${Math.min(100, mon.cpu_percent || 0)}%"></div></div><b>${mon.cpu_percent ?? 0}%</b></div>
+      <div class="admin-meter-row"><span>Memory</span><div class="meter"><div class="meter-fill" style="width:${mon.mem_percent || 0}%"></div></div><b>${mon.mem_percent || 0}%</b></div>
+      <div class="admin-meter-row"><span>Disk</span><div class="meter"><div class="meter-fill" style="width:${mon.disk_percent || 0}%"></div></div><b>${mon.disk_percent || 0}%</b></div>
+      <div class="kv-grid mt mb" style="margin-bottom:0">
+        <dl class="kv"><dt>Load avg (1/5/15m)</dt><dd>${(mon.load_avg || [0, 0, 0]).map((n) => Number(n).toFixed(2)).join(' / ')}</dd></dl>
+        <dl class="kv"><dt>System uptime</dt><dd>${fmtUptime(mon.uptime_seconds || 0)}</dd></dl>
+        <dl class="kv"><dt>Panel uptime</dt><dd>${fmtUptime(mon.process ? mon.process.uptime_seconds : 0)}</dd></dl>
+        <dl class="kv"><dt>Panel memory</dt><dd>${fmtBytes(mon.process ? mon.process.rss_bytes : 0)}</dd></dl>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><span class="card-title">Security controls</span><a class="btn btn-sm btn-ghost" href="#/settings">All settings →</a></div>
+      ${toggle('ap-registration', String(s.registration_enabled) === 'true', 'Public registration', 'Anyone with the link can create a viewer account')}
+      ${toggle('ap-readonly', String(s.readonly_mode) === 'true', 'Manager read-only mode', 'Managers can only run read statements and read-only operations')}
+      ${toggle('ap-backup-enc', String(s.backup_encryption) === 'true', 'Encrypt backups at rest', 'New backup files are stored as AES-256-GCM (*.enc)')}
+      <div class="hint" style="font-size:11px;color:var(--faint);margin-top:10px">Toggles apply immediately and are recorded in the audit log.</div>
+    </div>
+  </div>
+
+  <div class="card mt">
+    <div class="card-head"><span class="card-title">Engine instances</span><button class="btn btn-sm btn-primary" id="ap-test-all">${icon('refresh', 13)} Test all</button></div>
+    <div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Engine</th><th>Host:Port</th><th>Last test</th><th></th></tr></thead><tbody>
+      ${(dash.instances || []).map((i) => `<tr>
+        <td><b>${esc(i.name)}</b></td>
+        <td><span class="badge badge-violet">${esc(ENGINE_LABEL[i.engine] || i.engine)}</span></td>
+        <td class="mono">${esc(i.host)}:${i.port}</td>
+        <td>${i.last_test_ok === null || i.last_test_at === null ? '<span class="muted">never</span>' : `<span class="badge ${i.last_test_ok ? 'badge-green' : 'badge-red'}">${i.last_test_ok ? 'ok' : 'failed'}</span> <span class="muted" style="font-size:10px">${timeAgo(i.last_test_at)}</span>`}</td>
+        <td style="text-align:right"><button class="btn btn-sm" data-ap-test="${i.id}">${icon('refresh', 12)} Test</button></td>
+      </tr>`).join('') || '<tr><td colspan="5" class="muted">No engine instances.</td></tr>'}
+    </tbody></table></div>
+  </div>
+
+  <div class="grid mt" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr));align-items:start">
+    <div class="card">
+      <div class="card-head"><span class="card-title">Failed backups</span><a class="btn btn-sm btn-ghost" href="#/backups">All backups →</a></div>
+      ${failed.length ? failed.map((b) => `<div class="admin-fail-row"><div><b class="mono">${esc(b.filename)}</b><div class="muted" style="font-size:11px">${esc(b.db_name)} · ${esc((b.error || 'unknown error').slice(0, 140))}</div></div><span class="badge badge-red">failed</span></div>`).join('') : '<div class="muted" style="padding:8px 2px;font-size:13px">No failed backups. 🎉</div>'}
+    </div>
+
+    <div class="card">
+      <div class="card-head"><span class="card-title">Quick actions</span></div>
+      <div class="admin-actions">
+        <button class="btn" id="ap-export-logs">${icon('download', 15)} Export activity log (CSV)</button>
+        <a class="btn" href="#/users">${icon('users', 15)} Manage users & roles</a>
+        <a class="btn" href="#/apikeys">${icon('key', 15)} Issue & revoke API keys</a>
+        <a class="btn" href="#/system">${icon('info', 15)} System information</a>
+        <a class="btn" href="#/restore">${icon('restore', 15)} Restore center</a>
+        <a class="btn" href="#/settings">${icon('settings', 15)} Panel settings</a>
+      </div>
+      <p class="hint" style="font-size:11px;color:var(--faint);margin-top:10px">Every action above is a live operation against this panel — nothing on this page is decorative.</p>
+    </div>
+  </div>`;
+
+  const wireToggle = (id, key) => {
+    $('#' + id).addEventListener('change', async (e) => {
+      try {
+        await api('/api/settings', { method: 'PUT', body: { [key]: e.target.checked } });
+        toast('success', 'Setting updated', `${key} → ${e.target.checked}`);
+      } catch (err) { toast('error', 'Failed', err.message); e.target.checked = !e.target.checked; }
+    });
+  };
+  wireToggle('ap-registration', 'registration_enabled');
+  wireToggle('ap-readonly', 'readonly_mode');
+  wireToggle('ap-backup-enc', 'backup_encryption');
+
+  const testInstance = async (id, btn) => {
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>'; }
+    try {
+      const r = await api(`/api/instances/${id}/test`, { method: 'POST' });
+      toast('success', 'Instance OK', `${r.latency_ms}ms${r.version ? ' · ' + r.version : ''}`);
+    } catch (e) { toast('error', 'Instance failed', e.message); }
+    pageAdmin();
+  };
+  $$('[data-ap-test]').forEach((btn) => btn.addEventListener('click', () => testInstance(parseInt(btn.dataset.apTest, 10), btn)));
+  $('#ap-test-all').addEventListener('click', async () => {
+    const btn = $('#ap-test-all'); btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Testing…';
+    for (const i of (dash.instances || [])) {
+      try { await api(`/api/instances/${i.id}/test`, { method: 'POST' }); } catch { /* logged server-side */ }
+    }
+    pageAdmin();
+  });
+  $('#ap-export-logs').addEventListener('click', async () => {
+    try { await apiDownload('/api/logs/export', 'zkdb-activity-logs.csv'); toast('success', 'Exported', 'Activity log CSV downloaded'); }
+    catch (e) { toast('error', 'Export failed', e.message); }
+  });
 }

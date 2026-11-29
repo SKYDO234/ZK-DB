@@ -51,6 +51,15 @@ const config = {
   startedAt: Date.now(),
 };
 
+// Public reachability hint for Codespaces: https://<name>-<port>.app.github.dev
+// (port visibility must be "Public" in the PORTS tab). Empty when not in Codespaces.
+function externalUrl(port) {
+  const name = process.env.CODESPACES_NAME || process.env.CODESPACE_NAME || '';
+  if (!name) return null;
+  return { host: `${name}-${port}.app.github.dev`, port: 443, tls: true, port_visibility: 'public' };
+}
+config.externalUrl = externalUrl;
+
 try { fs.mkdirSync(config.backupDir, { recursive: true }); } catch {}
 
 module.exports = config;

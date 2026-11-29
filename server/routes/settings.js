@@ -5,10 +5,11 @@ const { authenticate, requireAdmin, requireManager, wrap } = require('../auth');
 const { audit } = require('../audit');
 
 const router = express.Router();
-router.use(authenticate);
 
-// Public-to-panel settings any signed-in user needs (name, tagline, accent, readonly flag)
+// Unauthenticated public settings — safe to expose (no secrets): lets the
+// login/register screens and the connection panel render before sign-in.
 router.get('/public', wrap(async (req, res) => {
+  const codespacesName = process.env.CODESPACES_NAME || process.env.CODESPACE_NAME || '';
   res.json({
     panel_name: getSetting('panel_name', 'ZK-DB PANEL'),
     panel_tagline: getSetting('panel_tagline', 'Database Management Platform'),
@@ -16,8 +17,12 @@ router.get('/public', wrap(async (req, res) => {
     readonly_mode: String(getSetting('readonly_mode', 'false')) === 'true',
     default_backup_retention: getSetting('default_backup_retention', '7'),
     backup_encryption: String(getSetting('backup_encryption', 'false')) === 'true',
+    registration_enabled: String(getSetting('registration_enabled', 'false')) === 'true',
+    codespaces_name: codespacesName,
   });
 }));
+
+router.use(authenticate);
 
 const ALLOWED_KEYS = new Set([
   'panel_name', 'panel_tagline', 'readonly_mode', 'backup_encryption',

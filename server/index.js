@@ -43,6 +43,7 @@ const apiLimiter = rateLimit({
   message: { error: 'Rate limit exceeded. Slow down.' },
 });
 app.use('/api/auth/login', authLimiter);
+app.use('/api/auth/register', authLimiter);
 app.use('/api', apiLimiter);
 
 // ── Health checks (unauthenticated) ────────────────────────────

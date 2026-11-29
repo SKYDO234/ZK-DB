@@ -6,8 +6,35 @@ const config = require('../config');
 const { signToken, publicUser, verifyPassword, authenticate, wrap } = require('../auth');
 const { audit } = require('../audit');
 const { isEmail } = require('../validate');
+const { getSetting } = require('../db');
 
 const router = express.Router();
+
+// Optional self-service registration — only when the admin enables it in Settings.
+// New accounts are always created as 'viewer' (least privilege) and audited.
+router.post('/register', wrap(async (req, res) => {
+  if (getSetting('registration_enabled', 'false') !== 'true') {
+    return res.status(403).json({ error: 'Public registration is disabled. Ask an administrator to create your account.' });
+  }
+  const { name, email, password } = req.body || {};
+  const safeName = String(name || '').trim();
+  const safeEmail = String(email || '').toLowerCase().trim();
+  if (safeName.length < 2 || safeName.length > 80) return res.status(400).json({ error: 'Name must be 2–80 characters' });
+  if (!isEmail(safeEmail)) return res.status(400).json({ error: 'A valid email address is required' });
+  if (!password || String(password).length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters' });
+  if (String(password).length > 200) return res.status(400).json({ error: 'Password too long' });
+  const existing = db.get('SELECT id FROM users WHERE email = ?', [safeEmail]);
+  if (existing) return res.status(409).json({ error: 'An account with this email already exists' });
+  const hash = bcrypt.hashSync(String(password), config.bcryptRounds);
+  const info = db.run(
+    `INSERT INTO users(name, email, password_hash, role, status, password_changed_at) VALUES (?,?,?,?,'active',datetime('now'))`,
+    [safeName, safeEmail, hash, 'viewer']
+  );
+  const user = db.get('SELECT * FROM users WHERE id = ?', [info.lastInsertRowid]);
+  const token = signToken(user);
+  audit(req, 'auth.register', 'user', `Self-registered viewer account ${safeEmail}`);
+  res.status(201).json({ token, user: publicUser(user) });
+}));
 
 // Rate limiting handled in index.js for /api/auth
 router.post('/login', wrap(async (req, res) => {

@@ -81,6 +81,55 @@
       <div class="login-hint">
         Default credentials — <code>admin@gmail.com</code> / <code>admin123</code><br />Change them after first sign-in.
       </div>
+      <div class="login-switch">No account yet? <button type="button" id="goto-register" class="link-btn">Create one</button></div>
+    </form>
+  </div>
+</div>
+
+<!-- Register screen -->
+<div id="register-screen" class="login-screen" hidden>
+  <div class="login-art">
+    <div class="login-art-inner">
+      <div class="login-logo"></div>
+      <h1>ZK-DB <span>PANEL</span></h1>
+      <p class="login-tagline">Join your team on the ZK-DB PANEL — provision, monitor and restore databases with one account.</p>
+      <ul class="login-features">
+        <li><span class="lf-icon">◆</span> Self-service viewer accounts (promoted by admins)</li>
+        <li><span class="lf-icon">◆</span> Read-only access to dashboards, catalogs and monitoring</li>
+        <li><span class="lf-icon">◆</span> Ask an administrator for manager/admin capabilities</li>
+        <li><span class="lf-icon">◆</span> Everything audited — every sign-in is logged</li>
+      </ul>
+      <div class="login-foot">AES-256-GCM credential encryption · bcrypt passwords · JWT sessions</div>
+    </div>
+  </div>
+  <div class="login-panel">
+    <form id="register-form" class="login-card" autocomplete="on">
+      <div class="login-card-head">
+        <h2>Create your account</h2>
+        <p>Self-service registration (viewer role)</p>
+      </div>
+      <div id="register-disabled" class="error-box" role="status" hidden>Public registration is disabled on this panel. Ask an administrator to create your account.</div>
+      <fieldset id="register-fields" style="border:0;padding:0;margin:0">
+        <div class="field">
+          <label for="register-name">Full name</label>
+          <input id="register-name" name="name" type="text" placeholder="Ada Lovelace" autocomplete="name" required />
+        </div>
+        <div class="field">
+          <label for="register-email">Email</label>
+          <input id="register-email" name="email" type="email" placeholder="you@example.com" autocomplete="username" required />
+        </div>
+        <div class="field">
+          <label for="register-password">Password</label>
+          <input id="register-password" name="password" type="password" placeholder="Minimum 8 characters" autocomplete="new-password" minlength="8" required />
+        </div>
+        <div class="field">
+          <label for="register-confirm">Confirm password</label>
+          <input id="register-confirm" name="confirm" type="password" placeholder="Repeat your password" autocomplete="new-password" minlength="8" required />
+        </div>
+        <div id="register-error" class="login-error" role="alert" hidden></div>
+        <button type="submit" class="btn btn-primary btn-block btn-lg" id="register-submit">Create account</button>
+      </fieldset>
+      <div class="login-switch">Already have an account? <button type="button" id="goto-login" class="link-btn">Sign in</button></div>
     </form>
   </div>
 </div>

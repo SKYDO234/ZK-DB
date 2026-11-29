@@ -1,59 +1,75 @@
 # ZK-DB PANEL
 
-**Production-ready database management platform for MySQL, PostgreSQL and MongoDB — one dark, fast, self-hosted control plane.**
+**Production-style database management platform for MySQL, PostgreSQL and MongoDB — running directly inside GitHub Codespaces or any Ubuntu/Debian host, with Docker-isolated engines and persistent volumes.**
 
-ZK-DB PANEL provisions real databases, manages least-privilege credentials, runs SQL/queries in a built-in console, ships automated backups and restores, watches CPU/RAM/disk in real time, and keeps a full audit trail — all behind JWT/API-key authentication with role-based access control.
-
-> Built for GitHub Codespaces and any Ubuntu/Debian Linux host. No external SaaS required; panel metadata lives in a local SQLite vault (`node:sqlite`), credentials are encrypted at rest with AES-256-GCM.
+Real `CREATE/DROP DATABASE` on live engines, dedicated least-privilege per-database users, an encrypted credential vault (AES-256-GCM), bcrypt + JWT auth with RBAC (admin/manager/viewer), API keys, a SQL/MongoDB query console, scheduled & on-demand backups with one-click restore, live CPU/RAM/disk monitoring, a complete audit trail — and a modern dark responsive UI with 19 pages.
 
 ---
 
-## Features
+## Architecture
 
-| Area | What you get |
+```
+┌──────────────────────── GitHub Codespaces / Ubuntu host ─────────────────────┐
+│                                                                              │
+│   ┌──────────────┐    ┌──────────────────────────────────────────────┐      │
+│   │ ZK-DB PANEL  │    │  Docker Compose stack (docker-compose.yml)   │      │
+│   │ Node.js 22   │    │  ┌─────────┐ ┌───────────┐ ┌──────────────┐  │      │
+│   │ Express REST │◀──▶│  │ mysql8.0│ │ postgres16│ │ mongo 8.0    │  │      │
+│   │ SPA (static) │    │  │ :3306   │ │ :5432     │ │ :27017       │  │      │
+│   │ :8080        │    │  └────┬────┘ └─────┬─────┘ └──────┬───────┘  │      │
+│   └──────┬───────┘    │       └────────────┴──────────────┘          │      │
+│          │            │      zkdb-mysql-data · zkdb-postgres-data    │      │
+│   SQLite │            │             · zkdb-mongo-data                 │      │
+│   vault  │            └──────────────────────────────────────────────┘      │
+│   data/  │            (optional: `docker compose --profile full` also       │
+│          │             containerizes the panel itself)                       │
+└──────────┼───────────────────────────────────────────────────────────────────┘
+           │ forwarded ports (8080 panel · 3306 · 5432 · 27017)
+           ▼
+   Your browser / external apps (TLS via app.github.dev when ports are Public)
+```
+
+- **Engines are real, isolated Docker services** with named persistent volumes — data survives Codespace rebuilds of the workspace layer.
+- **The panel** is a Node.js/Express app serving a dependency-free static SPA (hash routing) — no build step.
+- **Panel metadata** (users, encrypted credentials, backups records, audit logs, settings) lives in a local SQLite vault (`node:sqlite`, WAL mode) under `data/`.
+- **Secrets** for the engines are generated per install into `.env` (chmod 600), and stored in the vault encrypted with AES-256-GCM.
+
+---
+
+## Feature map
+
+| Area | What works |
 |---|---|
-| **Databases** | Real `CREATE DATABASE` / `DROP DATABASE` on MySQL, PostgreSQL **and** MongoDB; dedicated per-database users with generated passwords; charset/collation selection; connection strings |
-| **Engine pages** | Dedicated MySQL, PostgreSQL and MongoDB views with instance health checks |
-| **Query console** | Engine-aware console — SQL with row limits, MongoDB `find` / `aggregate` / `runCommand` (EJSON), query history, Ctrl+Enter |
-| **Tables & documents** | Browse tables/collections, pagination, column/index inspection, MongoDB document insert/edit/delete, arbitrary EJSON filters |
-| **Backups** | Manual & scheduled (cron) backups; native `mysqldump`/`pg_dump` when available with built-in logical-dump fallback; retention pruning; optional AES-256-GCM backup encryption; restore from stored backups or uploaded dumps; download |
-| **Monitoring** | Live CPU/RAM/disk/load + per-database server stats (version, connections, uptime, size), 1-minute history charts |
-| **Import / Export** | One-click SQL/EJSON dump download; upload & apply `.sql`/`.json` dumps |
-| **API keys** | Scoped programmatic keys (`X-API-Key`), role-capped, revocable, last-used tracking |
-| **RBAC** | `admin` (full control) · `manager` (databases/backups/import/export) · `viewer` (read-only); optional global read-only mode for managers |
-| **Audit** | Every mutating action logged with user, IP, status; filterable; CSV export |
-| **Settings** | Panel identity, accent theme, read-only mode, backup encryption, retention defaults, engine instance management |
-| **Security** | bcrypt passwords, JWT sessions (configurable expiry), AES-256-GCM for all stored secrets, rate-limited auth, security headers, secret-free process listing |
+| **Authentication** | Login · **self-service Register** (optional, viewer-only, admin-togglable) · JWT sessions · bcrypt · rate limiting · profile/password management |
+| **RBAC** | `admin` (everything incl. drops/restores/settings/users) · `manager` (create databases/users, backups, import/export, reveal credentials) · `viewer` (read-only browsing + own profile) · global **manager read-only mode** |
+| **Databases** | Create/drop on MySQL·PostgreSQL·MongoDB with charset/collation, **dedicated least-privilege users** + generated passwords, per-database backup schedules & retention, size/table stats |
+| **Engine pages** | Dedicated MySQL / PostgreSQL / MongoDB dashboards with instance health, live test buttons |
+| **Query Console** | Engine-aware: SQL with row caps, Mongo `find`/`aggregate`/`runCommand` (EJSON), Ctrl+Enter, history |
+| **Backups** | Manual & cron-scheduled · native `mysqldump`/`pg_dump` with built-in logical-dump fallback · Mongo EJSON dumps · retention pruning · optional AES-256-GCM encryption · download · per-database or fleet-wide (`scripts/backup-all.sh`) |
+| **Restore** | Dedicated **Restore** page: restore any stored backup (typed confirmation) or upload a `.sql`/`.json` dump; transparently decrypts `.enc` backups |
+| **Monitoring** | Live CPU/RAM/disk/load, per-minute history charts, per-engine server stats (version, connections, uptime, size, table count) |
+| **Logs** | Full audit trail: auth, reveals, creates, drops, restores, backups — filterable, CSV export |
+| **API keys** | Scoped `X-API-Key` auth with role cap, usage tracking, revoke |
+| **Admin Panel** | One-glance console: resources, engine health (test-all), security toggles (registration / read-only mode / backup encryption), failed-backup triage, quick actions |
+| **Settings** | Panel identity, accent theme, instance management (add/test/edit/remove external engines) |
 
----
-
-## Requirements
-
-- **Ubuntu 22.04 / 24.04** or **Debian 12+** (GitHub Codespaces "Blank" template works out of the box)
-- **Node.js ≥ 20** (install.sh installs Node 22 automatically if missing)
-- **MariaDB/MySQL** and **PostgreSQL** — installed & provisioned automatically by `install.sh`
-- **MongoDB** — installed automatically when a supported MongoDB apt repo exists for your distro, otherwise optional
-- Outbound access from the server to the database ports (localhost by default)
+Pages: **Login · Register · Dashboard · All Databases · MySQL · PostgreSQL · MongoDB · Create Database · Database Details · Query Console · Backups · Restore · Users & Roles · API Keys · Activity Logs · Monitoring · System Info · Settings · Profile · Admin Panel**
 
 ---
 
 ## Quick start (GitHub Codespaces)
 
-1. Open this repository in a Codespace.
-2. Run:
-
+1. This repository is Codespaces-ready (`.devcontainer/devcontainer.json` uses Ubuntu 24.04 + docker-in-docker, forwards 8080/3306/5432/27017, and runs `install.sh` automatically on create).
+2. Or open any Codespace and run:
    ```bash
    ./install.sh
    ```
-
-3. The script installs everything, initializes the engines, seeds the panel, **starts it and prints the URL**:
-
+3. The installer will: install dependencies → install **Docker** if needed (falling back to native apt provisioning if Docker is unavailable) → start `mysql:8.0`, `postgres:16-alpine`, `mongo:8.0` with persistent volumes → wait for health checks → generate `.env` with random secrets → run migrations + seed → start the panel → **print the access URL**:
    ```
-   Local URL    : http://localhost:8080
-   Login        : admin@gmail.com / admin123
+   http://localhost:8080
+   https://<codespace-name>-8080.app.github.dev   (forwarded)
+   Login: admin@gmail.com / admin123  (change immediately)
    ```
-
-4. Open the forwarded port `8080` in the **PORTS** tab (Codespaces auto-forwards).
 
 ### Quick start (any Ubuntu/Debian host)
 
@@ -61,53 +77,52 @@ ZK-DB PANEL provisions real databases, manages least-privilege credentials, runs
 git clone https://github.com/SKYDO234/ZK-DB.git && cd ZK-DB
 ./install.sh
 ```
+`install.sh` is idempotent — safe to re-run. Override the panel port: `PORT=9090 ./install.sh`. Force native packages instead of Docker: `FORCE_APT=1 ./install.sh`.
 
-`./install.sh` is idempotent — re-running upgrades dependencies and re-seeds without touching existing data. Custom port: `PORT=9090 ./install.sh`.
+### Default credentials
+
+| What | Credentials |
+|---|---|
+| Panel admin | **`admin@gmail.com`** / **`admin123`** (first install only — change it!) |
+| MySQL | user `root` + random password from `.env` (`MYSQL_ADMIN_PASSWORD`) — root is required to provision per-database users |
+| PostgreSQL | superuser `zkpanel` + random password from `.env` (`PG_ADMIN_PASSWORD`) |
+| MongoDB | root `zkpanel` + random password from `.env` (`MONGO_ADMIN_PASSWORD`, root role on `admin`) |
+
+The panel's seeded "Local …" instances use these automatically.
 
 ---
 
-## Default credentials
+## Connecting from outside (Codespaces forwarding)
 
-| Account | Credentials |
-|---|---|
-| Administrator | **`admin@gmail.com`** / **`admin123`** (created on first install — change it immediately) |
-| MySQL/PostgreSQL superuser | `zkpanel` / random per-install password (written to `.env`) |
+Apps **inside** the Codespace use `127.0.0.1:3306|5432|27017` directly. To connect from your laptop or external services:
 
-MongoDB on a fresh install is **localhost-only with no auth** until you set credentials on the instance in *Settings → Engine Instances*. For production, create a root user in `mongosh` and add it to the Local MongoDB instance (or point the panel at your secured Atlas/replica set).
+1. Open the **PORTS** tab in VS Code, right-click the port → **Port Visibility → Public**.
+2. Connect to `https://<codespace-name>-<port>.app.github.dev` on **443** with **TLS** — e.g. `postgresql://user:pass@<name>-5432.app.github.dev:443/mydb?sslmode=require`.
+
+The panel shows these per-database external connection strings under **Database Details → Connection** (host/port/TLS) and after "Reveal credentials" (full engine URLs with credentials). Ports already listed: `8080` panel (opens in browser automatically).
 
 ---
 
 ## What `install.sh` does, step by step
 
-1. **System packages** — curl, git, build toolchain, sqlite, openssl… (failure-tolerant)
-2. **Node.js 22** via NodeSource if `node` is missing or older than 20
-3. **`.env`** — generated with random `JWT_SECRET` / `ENCRYPTION_KEY` and random DB superuser passwords (an existing `.env` is preserved)
-4. **MariaDB** — installs server/client, starts it, provisions superuser `zkpanel` (localhost + 127.0.0.1 + `%`) with `GRANT OPTION`
-5. **PostgreSQL** — installs + starts the cluster (`pg_ctlcluster`), provisions superuser `zkpanel` (handles both fresh clusters and pre-existing roles)
-6. **MongoDB 8.0** — adds the official apt repo for your distro codename (Ubuntu jammy/noble/focal, Debian bookworm/trixie) and installs `mongodb-org-server`; **on any failure it warns and continues** — the panel still manages MySQL/PostgreSQL fully and can use an external MongoDB
-7. **Panel** — `npm ci`, schema migrations + seed (admin account, default engine instances, default settings), starts on `$PORT`, health-checks `/api/health`, prints the access URL
+1. **System deps** — curl, git, build-essential, sqlite, openssl, lsof…
+2. **Node.js 22** via NodeSource (if missing/older than 20)
+3. **Engine strategy + secrets** — detects/installs **Docker** (`docker.io` + Compose v2 from apt, systemd/service/dockerd fallback), or honors `FORCE_APT=1`; writes `.env` (chmod 600) with random `JWT_SECRET`, `ENCRYPTION_KEY`, MySQL/PostgreSQL/MongoDB passwords
+4. **Engines** — Docker path: `docker compose up -d mysql postgres mongo` + 150s health wait · apt fallback: MariaDB + PostgreSQL provisioned (`zkpanel` superusers) and MongoDB 8.0 from the official apt repo when available
+5. **Panel** — `npm ci`, schema migrations, seed (admin + Local instances + default settings), start on `$PORT`, wait for `/api/health`, print access URLs
 
 Useful follow-ups:
 
 ```bash
-./scripts/start.sh        # (re)start in the background, waits for /api/health
-./scripts/stop.sh         # stop
-npm run health            # one-shot health probe (exit 0/1)
-npm run create-admin -- you@example.com 'StrongPass!' "Your Name"
-node scripts/seed.js      # verify admin account, instances and settings
+./scripts/start.sh        # start the panel (idempotent, waits for /api/health)
+./scripts/stop.sh         # stop it
+npm run health            # one-shot health probe
+npm run create-admin      # reset/create an administrator
+./scripts/backup-all.sh   # back up every registered database via the API
+docker compose ps         # engine container status
+docker compose logs -f    # engine logs
+docker compose stop       # stop engines (data persists in named volumes)
 ```
-
----
-
-## Manual installation (no install.sh)
-
-```bash
-npm ci
-cp .env.example .env          # edit secrets at minimum!
-npm start                     # or: ./scripts/start.sh
-```
-
-Schema migrations in [`migrations/001_init.sql`](migrations/001_init.sql) are applied idempotently on every boot.
 
 ---
 
@@ -115,17 +130,25 @@ Schema migrations in [`migrations/001_init.sql`](migrations/001_init.sql) are ap
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `PORT` / `HOST` | `8080` / `0.0.0.0` | Listen address |
-| `JWT_SECRET` | generated | Session token signing key |
-| `ENCRYPTION_KEY` | generated | AES-256-GCM key for all stored credentials & backups |
+| `PORT` / `HOST` | `8080` / `0.0.0.0` | Panel listen address |
+| `JWT_SECRET` / `ENCRYPTION_KEY` | generated | Session signing / AES-256-GCM vault key |
 | `SESSION_EXPIRY_HOURS` | `12` | JWT lifetime |
-| `DATA_DIR` / `DB_PATH` / `BACKUP_DIR` | `./data…` | Panel SQLite vault, backups, uploads |
-| `MYSQL_*` / `PG_*` / `MONGO_*` | localhost | Used **once** to seed the Local instances on first boot |
-| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | `admin@gmail.com` / `admin123` | First-run administrator |
+| `DATA_DIR` / `DB_PATH` / `BACKUP_DIR` | `./data…` | Vault DB, backups, uploads |
+| `MYSQL_ADMIN_USER` / `MYSQL_ADMIN_PASSWORD` | `root` / random | Docker path bootstrap (apt path provisions `zkpanel`) |
+| `PG_ADMIN_USER` / `PG_ADMIN_PASSWORD` | `zkpanel` / random | PostgreSQL superuser (`POSTGRES_USER`) |
+| `MONGO_ADMIN_USER` / `MONGO_ADMIN_PASSWORD` | `zkpanel` / random | Mongo root user (`MONGO_INITDB_ROOT_*`) |
+| `*_HOST` / `*_PORT` | `127.0.0.1` / standard | Engine endpoints (change for external engines) |
 | `BACKUP_RETENTION_DEFAULT` | `7` | Completed backups kept per database |
-| `BACKUP_ENCRYPTION` | `false` | Encrypt new backup files at rest (toggle also in Settings) |
+| `BACKUP_ENCRYPTION` | `false` | Store new backups AES-256-GCM (`*.enc`) |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | `admin@gmail.com` / `admin123` | First-run administrator |
+| `CODESPACES_NAME` | auto | Enables forwarded-URL hints in the UI |
 
-> Secrets shorter than acceptable fall back to per-install random file secrets in `data/.jwt_secret` / `data/.encryption_key`, so a fresh clone is never running with public keys — but set your own via `.env` for anything real.
+> Shorter-than-expected secrets automatically fall back to per-install random file secrets in `data/` so the panel never runs on public keys — still, set your own in real deployments.
+
+### Optional: panel in Docker too
+```bash
+docker compose --profile full up -d --build   # builds Dockerfile, panel on :8080, engines on internal network
+```
 
 ---
 
@@ -133,87 +156,57 @@ Schema migrations in [`migrations/001_init.sql`](migrations/001_init.sql) are ap
 
 | Capability | viewer | manager | admin |
 |---|:-:|:-:|:-:|
-| Dashboard, monitoring, own profile, own API keys | ✔ | ✔ | ✔ |
-| Browse databases/tables/documents, download backups | ✔ | ✔ | ✔ |
-| Run read-only queries | ✔ | ✔ | ✔ |
-| Create databases / collections / documents / rows | — | ✔ | ✔ |
-| Run mutating SQL / Mongo commands | — | ✔¹ | ✔ |
-| Trigger & delete backups, import dumps, export | — | ✔ | ✔ |
-| Reveal connection strings | — | ✔ (audited) | ✔ (audited) |
-| Drop databases, restore backups | — | — | ✔ |
-| Manage users, instances, settings, CSV log export | — | — | ✔ |
+| Dashboard, monitoring, profile, own API keys | ✔ | ✔ | ✔ |
+| Browse databases/tables/documents/collections | ✔ | ✔ | ✔ |
+| Read-only queries | ✔ | ✔ | ✔ |
+| Create databases / users / collections / rows | — | ✔ | ✔ |
+| Mutating queries (unless global read-only mode) | — | ✔¹ | ✔ |
+| Backups (create/schedule), import, export, reveal creds | — | ✔ | ✔ |
+| Drop databases, **restore**, manage users/instances/settings, CSV log export, register toggle | — | — | ✔ |
 
-¹ Unless **read-only mode** is enabled in *Settings → Security*, which restricts managers to read statements. API keys carry the owner's role capped to the key's configured role.
-
----
-
-## Backups & restore
-
-- **Manual** — *Backups → New backup* (or per-database, or the database card icon)
-- **Scheduled** — per database, `backup_schedule` cron (e.g. `0 2 * * *`) + retention count; managed by the built-in `node-cron` scheduler and pruned automatically
-- **Formats** — MySQL: `.sql` (native `mysqldump`, else built-in logical dump) · PostgreSQL: `.sql` (native `pg_dump` with `--clean --if-exists`, else data-only fallback) · MongoDB: `.json` (EJSON with indexes, always built-in for portability)
-- **Encryption** — *Settings → Security* or `BACKUP_ENCRYPTION=true`; files stored as `*.enc`, decrypted transparently on download/restore
-- **Restore** — stored backups (typed name confirmation) or uploaded dump files; both are audited and recorded
-- **Downloads** — any completed backup can be downloaded from Backups or the database details page
-
-Backup health shows up on the Dashboard (14-day bar chart) and Backups (totals) — retention keeps disk usage bounded.
+Self-registered accounts are always `viewer` until an admin promotes them.
 
 ---
 
 ## HTTP API (summary)
 
-All endpoints are JSON under `/api`. Auth: `Authorization: Bearer <jwt>` or `X-API-Key: zkd_…`.
+All endpoints are JSON under `/api`; auth via `Authorization: Bearer <jwt>` or `X-API-Key: zkd_…`.
 
 ```bash
 TOKEN=$(curl -s -X POST $URL/api/auth/login -H 'Content-Type: application/json' \
   -d '{"email":"admin@gmail.com","password":"admin123"}' | jq -r .token)
 
-# Create a real database + dedicated user
 curl -X POST $URL/api/databases/create -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"instance_id":1,"db_name":"shop","create_user":true}'
 
-# Run SQL
 curl -X POST $URL/api/query -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"database_id":1,"sql":"SELECT version()"}'
 
-# Back up now and list backups
 curl -X POST $URL/api/backups -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{"database_id":1}'
 
-# Health (no auth)
 curl $URL/api/health
 ```
 
-Full route map lives in [`server/index.js`](server/index.js) (auth, users, instances, databases, query, backups, monitoring, logs, apikeys, settings, system, dashboard).
+Route map: `auth` (login/register/me/profile/password) · `users` · `instances` · `databases` (CRUD, tables, documents, connection, import/export, permissions) · `query` · `backups` (list/create/download/restore/restore-upload/delete) · `monitoring` · `logs` · `apikeys` · `settings` · `system` · `dashboard`.
 
 ---
 
-## Architecture
+## Repository layout
 
 ```
-public/               SPA (vanilla ES, no build step) — hash routing, 16 pages
-server/
-  index.js            Express app — security headers, CORS, rate limits, health, SPA fallback
-  config.js           Env loading, secret bootstrap (never ships public defaults)
-  db.js               node:sqlite vault — schema migration + idempotent seeds
-  crypto.js           AES-256-GCM encrypt/decrypt, SHA-256 key hashing, token generation
-  auth.js             JWT + API-key auth, RBAC middleware
-  adapters/           mysql2 / pg / mongodb drivers behind one adapter interface
-  backup.js           Logical dumps, optional native binaries, encryption, pruning
-  scheduler.js        node-cron: 1-min resource snapshots + scheduled backups
-  routes/             Thin REST routers; every input validated; all actions audited
-migrations/001_init.sql   Idempotent schema (applied at boot)
-scripts/              start.sh / stop.sh / health.js / seed.js / create-admin.js
+docker-compose.yml     engines (+ optional full panel profile), named volumes, healthchecks
+Dockerfile             all-in-one panel image (profile "full")
+.devcontainer/         Codespaces config: ports, extensions, auto-install
+install.sh             one-shot installer (Docker-first, apt fallback)
+.env.example           every supported variable, documented
+migrations/001_init.sql idempotent schema (applied at every boot)
+scripts/               start.sh · stop.sh · health.js · seed.js · create-admin.js · backup-all.sh
+server/                Express API: adapters (mysql2/pg/mongodb) · backup engine · scheduler
+public/                SPA: index.html · css/style.css · js/app.js (no build step)
 ```
-
-Design decisions:
-
-- **Panel metadata in SQLite** (`node:sqlite`) — zero external service required to run the panel itself; WAL mode, busy timeout set.
-- **No frontend build step** — static assets served by Express; works offline-ish, trivially cached, no supply-chain surprises at deploy time.
-- **Real engines, real mutations** — panel talks to your actual MariaDB/PostgreSQL/MongoDB; nothing is mocked. Where a native binary is missing, built-in dump/restore paths keep every feature functional.
-- **Defense in depth** — parameterized SQL everywhere, identifier allow-listing + doubling, AES-256-GCM at rest, bcrypt at rest, per-IP auth rate limiting, full audit trail.
 
 ---
 
@@ -221,23 +214,24 @@ Design decisions:
 
 | Symptom | Fix |
 |---|---|
-| `install.sh`: engine not reachable | `service mariadb start` / `service postgresql start` / `service mongod start`; check logs (`journalctl -u postgresql` or `/var/log/mongod.log`) |
-| MySQL auth fails for `zkpanel` | Re-run `./install.sh` (idempotent — re-provisions) or check `.env` credentials match what MariaDB has |
-| Port already in use | `PORT=8081 ./scripts/start.sh` after editing `PORT` in `.env` |
+| `install.sh` says Docker unavailable | Check `docker info`; in Codespaces use the docker-in-docker devcontainer (default) or `FORCE_APT=1 ./install.sh` |
+| Engine container unhealthy | `docker compose logs mysql\|postgres\|mongo` · `docker inspect zkdb-mysql --format '{{json .State.Health}}'`; ensure ports 3306/5432/27017 are free |
+| Panel can't connect to engines | Confirm `.env` credentials match the running engines (fresh installs: delete `.env`, keep/drop `data/` deliberately, re-run `./install.sh`) |
+| Port already in use | Set `PORT` in `.env` (panel) or `MYSQL_PORT`/`PG_PORT`/`MONGO_PORT` (engines, via compose) and re-run |
 | Forgot admin password | `npm run create-admin -- admin@gmail.com 'NewStrongPass1!'` |
-| Backups slow on huge databases | Native binaries (`mysqldump`, `pg_dump`) are auto-detected and preferred |
-| MongoDB missing | Install it (see `./install.sh` output) or point at an external server in *Settings → Engine Instances* |
-| Reset all panel state | Stop panel, `rm -rf data && ./install.sh` |
+| Backups slow on huge DBs | Native binaries are auto-detected (`mysqldump`, `pg_dump`); inside the slim panel container they are absent → logical dump is used |
+| MongoDB missing | It's optional: install via your distro or point at an external server in **Settings → Engine Instances** |
+| Full reset | Stop panel, `./scripts/stop.sh`; drop volumes: `docker compose down -v`; `rm -rf data .env && ./install.sh` |
+| Codespace URL 404s after rebuild | Ensure port 8080 visibility is Private/Public as intended; `./scripts/start.sh` to restart |
 
 ---
 
 ## Security notes
 
-- Change the default admin password immediately; prefer strong unique passwords.
-- Put the panel behind TLS (Codespaces forwarding, Caddy, nginx) for anything beyond localhost.
-- Restrict panel access by network/VPN for production use; rotate API keys.
-- The audit log (`/logs`) records credential reveals, restores, drops and logins — review it.
-- Report issues via GitHub issues in this repository.
+- Change `admin123` immediately; toggle off/delete API keys you don't use; keep `registration_enabled=false` unless you want open sign-ups.
+- Restrict the panel's network exposure; put TLS in front (Codespaces forwarding, Caddy, nginx).
+- All secrets in the vault are AES-256-GCM encrypted; JWT verification, bcrypt, per-IP auth rate limits, security headers and parameterized SQL everywhere.
+- Review the audit log (`/logs` → CSV export) — credential reveals and restores are always recorded.
 
 ## License
 
