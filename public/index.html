@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="description" content="ZK-DB PANEL — production-grade database management platform for MySQL, PostgreSQL and MongoDB" />
+<meta name="theme-color" content="#0b0f17" />
+<title>ZK-DB PANEL — Database Management Platform</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%236366f1'/%3E%3Cstop offset='1' stop-color='%238b5cf6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='100' height='100' rx='22' fill='%230b0f17'/%3E%3Cellipse cx='50' cy='32' rx='30' ry='12' fill='url(%23g)'/%3E%3Cpath d='M20 32v36c0 6.6 13.4 12 30 12s30-5.4 30-12V32' fill='none' stroke='url(%23g)' stroke-width='7'/%3E%3Cpath d='M20 50c0 6.6 13.4 12 30 12s30-5.4 30-12' fill='none' stroke='url(%23g)' stroke-width='7'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+<div id="app">
+  <!-- Sidebar -->
+  <aside id="sidebar" class="sidebar" aria-label="Main navigation"></aside>
+  <div id="sidebar-overlay" class="sidebar-overlay"></div>
+
+  <!-- Main column -->
+  <div class="main-col">
+    <header id="topbar" class="topbar">
+      <button id="menu-toggle" class="icon-btn menu-toggle" aria-label="Toggle menu">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+      </button>
+      <div class="topbar-title">
+        <div id="page-title" class="page-title">Dashboard</div>
+        <div id="page-subtitle" class="page-subtitle">Overview of your database estate</div>
+      </div>
+      <div class="topbar-right">
+        <div class="health-pill" id="health-pill" title="Panel health"><span class="pulse-dot"></span><span id="health-text">Healthy</span></div>
+        <button class="icon-btn" id="refresh-page" title="Refresh page" aria-label="Refresh">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+        </button>
+        <button class="user-chip" id="user-chip" title="Open profile">
+          <span class="avatar" id="chip-avatar">A</span>
+          <span class="user-chip-meta"><span id="chip-name">Admin</span><span id="chip-role" class="chip-role">admin</span></span>
+        </button>
+      </div>
+    </header>
+
+    <main id="view" class="view" tabindex="-1"></main>
+  </div>
+</div>
+
+<!-- Login screen -->
+<div id="login-screen" class="login-screen" hidden>
+  <div class="login-art">
+    <div class="login-art-inner">
+      <div class="login-logo"></div>
+      <h1>ZK-DB <span>PANEL</span></h1>
+      <p class="login-tagline">The command center for your entire database estate — MySQL, PostgreSQL and MongoDB, unified.</p>
+      <ul class="login-features">
+        <li><span class="lf-icon">◆</span> One-click provisioning, credentials &amp; connection details</li>
+        <li><span class="lf-icon">◆</span> Scheduled &amp; manual backups with point-in-time restore</li>
+        <li><span class="lf-icon">◆</span> Live CPU, RAM and storage monitoring</li>
+        <li><span class="lf-icon">◆</span> Sandboxed query console, RBAC and full audit trail</li>
+      </ul>
+      <div class="login-foot">Secured with AES-256-GCM credential encryption · bcrypt passwords · JWT sessions</div>
+    </div>
+  </div>
+  <div class="login-panel">
+    <form id="login-form" class="login-card" autocomplete="on">
+      <div class="login-card-head">
+        <h2>Welcome back</h2>
+        <p>Sign in to the ZK-DB PANEL</p>
+      </div>
+      <div class="field">
+        <label for="login-email">Email</label>
+        <input id="login-email" name="email" type="email" placeholder="admin@gmail.com" autocomplete="username" required />
+      </div>
+      <div class="field">
+        <label for="login-password">Password</label>
+        <div class="password-wrap">
+          <input id="login-password" name="password" type="password" placeholder="••••••••••" autocomplete="current-password" required />
+          <button type="button" id="toggle-password" class="toggle-password" aria-label="Show password">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+        </div>
+      </div>
+      <div id="login-error" class="login-error" role="alert" hidden></div>
+      <button type="submit" class="btn btn-primary btn-block btn-lg" id="login-submit">Sign in</button>
+      <div class="login-hint">
+        Default credentials — <code>admin@gmail.com</code> / <code>admin123</code><br />Change them after first sign-in.
+      </div>
+      <div class="login-switch">No account yet? <button type="button" id="goto-register" class="link-btn">Create one</button></div>
+    </form>
+  </div>
+</div>
+
+<!-- Register screen -->
+<div id="register-screen" class="login-screen" hidden>
+  <div class="login-art">
+    <div class="login-art-inner">
+      <div class="login-logo"></div>
+      <h1>ZK-DB <span>PANEL</span></h1>
+      <p class="login-tagline">Join your team on the ZK-DB PANEL — provision, monitor and restore databases with one account.</p>
+      <ul class="login-features">
+        <li><span class="lf-icon">◆</span> Self-service viewer accounts (promoted by admins)</li>
+        <li><span class="lf-icon">◆</span> Read-only access to dashboards, catalogs and monitoring</li>
+        <li><span class="lf-icon">◆</span> Ask an administrator for manager/admin capabilities</li>
+        <li><span class="lf-icon">◆</span> Everything audited — every sign-in is logged</li>
+      </ul>
+      <div class="login-foot">AES-256-GCM credential encryption · bcrypt passwords · JWT sessions</div>
+    </div>
+  </div>
+  <div class="login-panel">
+    <form id="register-form" class="login-card" autocomplete="on">
+      <div class="login-card-head">
+        <h2>Create your account</h2>
+        <p>Self-service registration (viewer role)</p>
+      </div>
+      <div id="register-disabled" class="error-box" role="status" hidden>Public registration is disabled on this panel. Ask an administrator to create your account.</div>
+      <fieldset id="register-fields" style="border:0;padding:0;margin:0">
+        <div class="field">
+          <label for="register-name">Full name</label>
+          <input id="register-name" name="name" type="text" placeholder="Ada Lovelace" autocomplete="name" required />
+        </div>
+        <div class="field">
+          <label for="register-email">Email</label>
+          <input id="register-email" name="email" type="email" placeholder="you@example.com" autocomplete="username" required />
+        </div>
+        <div class="field">
+          <label for="register-password">Password</label>
+          <input id="register-password" name="password" type="password" placeholder="Minimum 8 characters" autocomplete="new-password" minlength="8" required />
+        </div>
+        <div class="field">
+          <label for="register-confirm">Confirm password</label>
+          <input id="register-confirm" name="confirm" type="password" placeholder="Repeat your password" autocomplete="new-password" minlength="8" required />
+        </div>
+        <div id="register-error" class="login-error" role="alert" hidden></div>
+        <button type="submit" class="btn btn-primary btn-block btn-lg" id="register-submit">Create account</button>
+      </fieldset>
+      <div class="login-switch">Already have an account? <button type="button" id="goto-login" class="link-btn">Sign in</button></div>
+    </form>
+  </div>
+</div>
+
+<!-- Toasts -->
+<div id="toasts" class="toasts" aria-live="polite"></div>
+
+<!-- Modal -->
+<div id="modal-root" class="modal-root" hidden>
+  <div class="modal-backdrop" data-modal-close></div>
+  <div class="modal" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <h3 id="modal-title">Modal</h3>
+      <button class="icon-btn" data-modal-close aria-label="Close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+    </div>
+    <div id="modal-body" class="modal-body"></div>
+    <div id="modal-foot" class="modal-foot"></div>
+  </div>
+</div>
+
+<script src="/js/app.js"></script>
+</body>
+</html>
