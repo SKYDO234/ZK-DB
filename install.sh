@@ -89,6 +89,22 @@ wait_for_port() { # host port timeout
   return 1
 }
 
+# Safely load KEY=VALUE pairs from a .env file (no code execution; strips
+# surrounding quotes; ignores comments/blank lines and invalid keys).
+load_env() {
+  local file="$1" key value
+  [ -f "$file" ] || return 0
+  while IFS='=' read -r key value || [ -n "$key" ]; do
+    key="$(printf '%s' "$key" | tr -d ' \t\r')"
+    case "$key" in ''|'#'*) continue ;; esac
+    case "$key" in *[!A-Za-z0-9_]*) continue ;; esac
+    value="$(printf '%s' "$value" | tr -d '\r')"
+    value="${value%\"}"; value="${value#\"}"
+    value="${value%\'}"; value="${value#\'}"
+    export "$key=$value"
+  done < "$file"
+}
+
 # ════════════════════════ Docker helpers ════════════════════════
 CODESPACES=0
 if [ -n "${CODESPACES_NAME:-}" ] || [ "${CODESPACES:-}" = "true" ]; then CODESPACES=1; fi
@@ -135,21 +151,36 @@ install_docker() {
 }
 
 compose_up() {
-  # Validate config, then start engines and wait for healthy containers
-  $COMPOSE config -q || die "docker-compose.yml failed validation"
-  $COMPOSE up -d mysql postgres mongo
+  # Validate config, start engines, wait for healthy containers.
+  # Returns non-zero on failure (does NOT exit) so the caller can fall back
+  # to native apt provisioning instead of aborting the whole install.
+  if ! $COMPOSE config -q; then
+    warn "docker-compose.yml failed validation"
+    return 1
+  fi
+  if ! $COMPOSE up -d mysql postgres mongo; then
+    warn "First 'docker compose up' attempt failed — retrying once (image pulls can flake)…"
+    sleep 5
+    if ! $COMPOSE up -d mysql postgres mongo; then
+      warn "'docker compose up' failed — see the output above."
+      return 1
+    fi
+  fi
   log "Waiting for engines to become healthy (up to 150s)…"
-  local svc i status
+  local svc i status healthy all_healthy=1
   for svc in zkdb-mysql zkdb-postgres zkdb-mongo; do
+    healthy=0
     for i in $(seq 1 150); do
       status=$($DOCKER inspect --format '{{.State.Health.Status}}' "$svc" 2>/dev/null || echo missing)
       case "$status" in
-        healthy) ok "$svc healthy"; break ;;
-        missing) warn "container $svc not found yet ($i/150)"; sleep 1 ;;
+        healthy) ok "$svc healthy"; healthy=1; break ;;
+        missing) sleep 1 ;;
         *) if [ "$i" -eq 150 ]; then warn "$svc did not become healthy in 150s (state: $status) — check: $DOCKER logs $svc"; fi; sleep 1 ;;
       esac
     done
+    [ "$healthy" -eq 1 ] || all_healthy=0
   done
+  [ "$all_healthy" -eq 1 ]
 }
 
 # ════════════════════════ 1. System packages ════════════════════════
@@ -197,7 +228,7 @@ fi
 
 if [ -f .env ]; then
   warn ".env already exists — preserving it (delete it to regenerate)."
-  set -a; . ./.env; set +a
+  load_env .env
   if [ "$USE_DOCKER" = "1" ] && [ "${MYSQL_ADMIN_USER:-}" != "root" ]; then
     warn "Preserved .env uses MYSQL_ADMIN_USER='${MYSQL_ADMIN_USER:-}' but the Docker MySQL container bootstraps only 'root'."
     warn "If the panel cannot connect to MySQL after this run, delete .env and data/ and re-run ./install.sh (fresh init),"
@@ -246,17 +277,35 @@ ADMIN_EMAIL=admin@gmail.com
 ADMIN_PASSWORD=admin123
 EOF
   chmod 600 .env
-  set -a; . ./.env; set +a
+  load_env .env
   ok ".env generated with random secrets (admin: admin@gmail.com / admin123)"
 fi
+# Defaults for any engine vars missing from a hand-edited .env
+MYSQL_HOST="${MYSQL_HOST:-127.0.0.1}"; MYSQL_PORT="${MYSQL_PORT:-3306}"
+MYSQL_ADMIN_USER="${MYSQL_ADMIN_USER:-zkpanel}"; MYSQL_ADMIN_PASSWORD="${MYSQL_ADMIN_PASSWORD:-}"
+PG_HOST="${PG_HOST:-127.0.0.1}"; PG_PORT="${PG_PORT:-5432}"
+PG_ADMIN_USER="${PG_ADMIN_USER:-zkpanel}"; PG_ADMIN_PASSWORD="${PG_ADMIN_PASSWORD:-}"
+MONGO_HOST="${MONGO_HOST:-127.0.0.1}"; MONGO_PORT="${MONGO_PORT:-27017}"
+MONGO_ADMIN_USER="${MONGO_ADMIN_USER:-zkpanel}"; MONGO_ADMIN_PASSWORD="${MONGO_ADMIN_PASSWORD:-}"
 mkdir -p data/backups data/imports data/uploads data/logs
 
 # ════════════════════════ 4. Engines ════════════════════════
+# Engine reachability flags — set only when the engine is confirmed listening.
+MYSQL_OK=0; PG_OK=0; MONGO_OK=0
+
 if [ "$USE_DOCKER" = "1" ]; then
   log "Step 4 — Database engines via Docker Compose (mysql:8.0, postgres:16-alpine, mongo:8.0)"
-  compose_up
-  ENGINES_VIA="docker"
-else
+  if compose_up; then
+    ENGINES_VIA="docker"
+    if wait_for_port 127.0.0.1 "${MYSQL_PORT:-3306}" 10; then MYSQL_OK=1; fi
+    if wait_for_port 127.0.0.1 "${PG_PORT:-5432}" 10; then PG_OK=1; fi
+    if wait_for_port 127.0.0.1 "${MONGO_PORT:-27017}" 10; then MONGO_OK=1; fi
+  else
+    warn "Docker engine startup failed — falling back to native apt provisioning."
+    USE_DOCKER=0
+  fi
+fi
+if [ "$USE_DOCKER" != "1" ]; then
   log "Step 4 — Database engines via native packages (Docker unavailable)"
 
 if ! command -v mariadb >/dev/null 2>&1 && ! command -v mysql >/dev/null 2>&1; then
@@ -265,7 +314,7 @@ if ! command -v mariadb >/dev/null 2>&1 && ! command -v mysql >/dev/null 2>&1; t
 fi
 if command -v mysql >/dev/null 2>&1 || command -v mariadb >/dev/null 2>&1; then
   service_start mariadb || service_start mysql || true
-  wait_for_port 127.0.0.1 3306 25 && ok "MariaDB is listening on 127.0.0.1:3306" || warn "MariaDB not reachable yet — continuing."
+  if wait_for_port 127.0.0.1 3306 25; then MYSQL_OK=1; ok "MariaDB is listening on 127.0.0.1:3306"; else warn "MariaDB not reachable yet — continuing."; fi
   log "Provisioning '${MYSQL_ADMIN_USER}' superuser…"
   $SUDO mysql -u root <<SQL
 CREATE USER IF NOT EXISTS '${MYSQL_ADMIN_USER}'@'localhost' IDENTIFIED BY '${MYSQL_ADMIN_PASSWORD}';
@@ -295,7 +344,7 @@ if command -v psql >/dev/null 2>&1; then
       [ -n "$vname" ] && [ -n "$cl" ] && $SUDO pg_ctlcluster "$vname" "$cl" start >/dev/null 2>&1 || true
     done
   fi
-  wait_for_port 127.0.0.1 5432 25 && ok "PostgreSQL is listening on 127.0.0.1:5432" || warn "PostgreSQL not reachable yet — continuing."
+  if wait_for_port 127.0.0.1 5432 25; then PG_OK=1; ok "PostgreSQL is listening on 127.0.0.1:5432"; else warn "PostgreSQL not reachable yet — continuing."; fi
   log "Provisioning '${PG_ADMIN_USER}' superuser…"
   $SUDO -u postgres psql -v ON_ERROR_STOP=1 <<SQL
 DO \$\$
@@ -354,7 +403,7 @@ else
     if [ "${RC:-1}" -eq 0 ] && command -v mongod >/dev/null 2>&1; then
       MONGO_OK=1
       service_start mongod || $SUDO mongod --fork --logpath /var/log/mongod.log --dbpath /var/lib/mongodb >/dev/null 2>&1 || true
-      wait_for_port 127.0.0.1 27017 25 && ok "MongoDB is listening on 127.0.0.1:27017" || warn "mongod not reachable yet — continuing."
+      if wait_for_port 127.0.0.1 27017 25; then MONGO_OK=1; ok "MongoDB is listening on 127.0.0.1:27017"; else warn "mongod not reachable yet — continuing."; fi
     else
       warn "MongoDB could not be installed automatically — the panel remains fully functional for MySQL/PostgreSQL."
       warn "You can point the panel at any external MongoDB later in Settings → Engine Instances."
@@ -377,14 +426,37 @@ else
 fi
 ok "npm dependencies installed"
 
-node scripts/seed.js
+if ! node scripts/seed.js; then
+  die "Seeding failed — see the output above. The panel was NOT started."
+fi
 
 chmod +x scripts/start.sh scripts/stop.sh || true
-./scripts/start.sh
+if ! ./scripts/start.sh; then
+  die "Panel failed to start — see data/logs/panel.log"
+fi
+
+# ── Final verification: are the engines actually reachable? ──
+log "Verifying database engines…"
+DOWN=0
+check_engine() { # label port
+  if wait_for_port 127.0.0.1 "$2" 3; then
+    echo -e "  ${GREEN}✔${NC} $1 — 127.0.0.1:$2"
+  else
+    echo -e "  ${RED}✘${NC} $1 — 127.0.0.1:$2 (unreachable)"
+    DOWN=$((DOWN + 1))
+  fi
+}
+check_engine "MySQL"      "${MYSQL_PORT:-3306}"
+check_engine "PostgreSQL" "${PG_PORT:-5432}"
+check_engine "MongoDB"    "${MONGO_PORT:-27017}"
 
 echo ""
 echo -e "${BOLD}════════════════════════════════════════════════════════════${NC}"
-echo -e "${BOLD}  ZK-DB PANEL is ready${NC}"
+if [ "$DOWN" -eq 0 ]; then
+  echo -e "${BOLD}  ZK-DB PANEL is ready${NC}"
+else
+  echo -e "${YELLOW}${BOLD}  ZK-DB PANEL is running — but ${DOWN} engine(s) unreachable${NC}"
+fi
 echo -e "  Local URL    : ${GREEN}http://localhost:${PORT}${NC}"
 echo -e "  Health check : http://localhost:${PORT}/api/health"
 echo -e "  Login        : ${BOLD}admin@gmail.com${NC} / ${BOLD}admin123${NC}   ${YELLOW}(change immediately)${NC}"
@@ -401,6 +473,16 @@ else
   echo -e "  Engines      : mysql 127.0.0.1:3306 · postgres 127.0.0.1:5432 · mongo 127.0.0.1:27017"
 fi
 echo -e "${BOLD}════════════════════════════════════════════════════════════${NC}"
+if [ "$DOWN" -ne 0 ]; then
+  echo ""
+  echo -e "${YELLOW}  ⚠ Some engines are not reachable. The panel itself is up, but database"
+  echo -e "    features for the unreachable engine(s) will fail until they are running.${NC}"
+  echo "  Fix hints:"
+  echo "    docker compose ps && docker compose logs -f mysql   # Docker path"
+  echo "    sudo systemctl status mariadb postgresql mongod    # apt path"
+  echo "    ./install.sh                                       # re-run (idempotent)"
+  echo "    FORCE_APT=1 ./install.sh                           # force native provisioning"
+fi
 echo ""
 echo "Useful commands:"
 echo "  ./scripts/start.sh     — start the panel"
